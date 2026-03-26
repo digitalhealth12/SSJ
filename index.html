@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบลงเวลาทำงานอัจฉริยะ</title>
+    
+    <!-- เรียกใช้ Tailwind CSS สำหรับตกแต่งความสวยงาม -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- เรียกใช้ Babel สำหรับคอมไพล์โค้ด React (JSX) ให้เบราว์เซอร์เข้าใจ -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- ตั้งค่า Import Maps สำหรับโหลด React และไลบรารีไอคอน (Lucide) -->
+    <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.292.0"
+      }
+    }
+    </script>
+    
+    <!-- สไตล์ CSS เพิ่มเติมสำหรับ Scrollbar -->
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <!-- จุดที่ React จะนำแอปมาแสดงผล -->
+    <div id="root"></div>
+
+    <!-- โค้ดแอปพลิเคชัน React -->
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { Clock, MapPin, Home, CheckCircle, LogOut, User, Calendar, History, Sparkles, Copy, FileText, AlertCircle, Loader2, ListChecks, MessageSquare } from 'lucide-react';
+
+        function App() {
+          const [currentTime, setCurrentTime] = useState(new Date());
+          const [employeeId, setEmployeeId] = useState('');
+          const [workMode, setWorkMode] = useState('office');
+          const [taskNote, setTaskNote] = useState('');
+          const [logs, setLogs] = useState([]);
+          const [isCheckedIn, setIsCheckedIn] = useState(false);
+          
+          // AI State
+          const [isGenerating, setIsGenerating] = useState(false);
+          const [aiResponse, setAiResponse] = useState('');
+          
+          // Error state for message box
+          const [errorMsg, setErrorMsg] = useState('');
+
+          const apiKey = ""; // API Key จะถูกจัดการโดยระบบสภาพแวดล้อมอัตโนมัติ
+
+          // อัปเดตเวลาปัจจุบันทุกๆ 1 วินาที
+          useEffect(() => {
+            const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+            return () => clearInterval(timer);
+          }, []);
+
+          // ฟังก์ชันจัดรูปแบบเวลา
+          const formatTime = (date) => {
+            return date.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          };
+
+          const formatDate = (date) => {
+            return date.toLocaleDateString('th-TH', { year: 'numeric', month: 'long', day: 'numeric' });
+          };
+
+          const showError = (msg) => {
+            setErrorMsg(msg);
+            setTimeout(() => setErrorMsg(''), 3000);
+          };
+
+          const handleClockIn = () => {
+            if (!employeeId.trim()) {
+              showError('กรุณากรอกรหัสพนักงานหรือชื่อก่อนลงเวลา');
+              return;
+            }
+            
+            const newLog = {
+              id: Date.now(),
+              empId: employeeId,
+              type: 'IN',
+              mode: workMode,
+              note: taskNote,
+              timestamp: new Date(),
+            };
+            
+            setLogs([newLog, ...logs]);
+            setIsCheckedIn(true);
+            setTaskNote('');
+            setAiResponse('');
+          };
+
+          const handleClockOut = () => {
+            if (!employeeId.trim()) {
+              showError('กรุณากรอกรหัสพนักงานหรือชื่อก่อนลงเวลา');
+              return;
+            }
+
+            const newLog = {
+              id: Date.now(),
+              empId: employeeId,
+              type: 'OUT',
+              mode: workMode,
+              note: taskNote,
+              timestamp: new Date(),
+            };
+            
+            setLogs([newLog, ...logs]);
+            setIsCheckedIn(false);
+            setTaskNote('');
+            setAiResponse('');
+          };
+
+          // ฟังก์ชันช่วยเรียก API ซ้ำเมื่อเกิดข้อผิดพลาด (Exponential Backoff)
+          const fetchWithRetry = async (url, options, retries = 5, delay = 1000) => {
+            for (let i = 0; i < retries; i++) {
+              try {
+                const response = await fetch(url, options);
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                return await response.json();
+              } catch (error) {
+                if (i === retries - 1) throw error;
+                await new Promise(res => setTimeout(res, delay * Math.pow(2, i)));
+              }
+            }
+          };
+
+          // ฟังก์ชันเรียกใช้งาน Gemini API
+          const handleAIAssist = async (actionType = 'default') => {
+            if (!taskNote.trim()) {
+              showError('กรุณากรอกโน้ตงานสั้นๆ ก่อนให้ AI ช่วยครับ');
+              return;
+            }
+
+            setIsGenerating(true);
+            setErrorMsg('');
+            setAiResponse('');
+
+            try {
+              let promptText = '';
+              
+              switch(actionType) {
+                case 'breakdown':
+                  promptText = `ฉันมีงานที่ต้องทำคือ: "${taskNote}" ช่วยแตกงานนี้ออกเป็นขั้นตอนย่อยๆ (Sub-tasks) แบบ Actionable 3-5 ข้อเรียงลำดับให้ชัดเจน พร้อมคำแนะนำสั้นๆ`;
+                  break;
+                case 'update':
+                  promptText = `ช่วยร่างข้อความสั้นๆ แบบมืออาชีพ สุภาพ เพื่ออัปเดตสถานะการทำงาน หรือแจ้งปัญหา/ความคืบหน้า ให้ทีมหรือหัวหน้าทราบ จากข้อมูลนี้: ${taskNote}`;
+                  break;
+                default:
+                  promptText = !isCheckedIn 
+                    ? `ฉันกำลังจะเริ่มงาน ช่วยนำข้อมูลเหล่านี้ไปจัดลำดับความสำคัญและเขียนแผนการทำงานประจำวันแบบมืออาชีพ สั้นๆ กระชับ: ${taskNote}`
+                    : `ฉันกำลังจะเลิกงาน ช่วยนำข้อมูลเหล่านี้ไปเขียนสรุปผลการทำงานประจำวัน (End of Day Report) แบบมืออาชีพเพื่อส่งให้หัวหน้าทราบ: ${taskNote}`;
+              }
+
+              const data = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                  contents: [{
+                    parts: [{ text: promptText }]
+                  }],
+                  systemInstruction: {
+                    parts: [{ text: "คุณคือผู้ช่วย AI ด้านการทำงาน (Professional Office Assistant) ตอบเป็นภาษาไทยเสมอ จัดรูปแบบให้อ่านง่าย ใช้ bullet points และใช้โทนภาษาที่เป็นทางการ สุภาพ และให้กำลังใจ" }]
+                  }
+                })
+              });
+
+              const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+              
+              if (text) {
+                setAiResponse(text);
+              } else {
+                showError('ไม่สามารถสร้างข้อความได้ในขณะนี้');
+              }
+            } catch (error) {
+              console.error("AI Generation error:", error);
+              showError('เกิดข้อผิดพลาดในการเชื่อมต่อกับ AI');
+            } finally {
+              setIsGenerating(false);
+            }
+          };
+
+          const copyToClipboard = () => {
+            if (aiResponse) {
+              document.execCommand('copy'); 
+              navigator.clipboard.writeText(aiResponse).then(() => {
+                showError('คัดลอกข้อความสำเร็จ!');
+              }).catch(() => {
+                const textArea = document.createElement("textarea");
+                textArea.value = aiResponse;
+                document.body.appendChild(textArea);
+                textArea.focus();
+                textArea.select();
+                try {
+                  document.execCommand('copy');
+                  showError('คัดลอกข้อความสำเร็จ!');
+                } catch (err) {
+                  showError('ไม่สามารถคัดลอกได้');
+                }
+                document.body.removeChild(textArea);
+              });
+            }
+          };
+
+          return (
+            <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4 font-sans py-8">
+              <div className="max-w-xl w-full bg-white rounded-3xl shadow-2xl overflow-hidden">
+                
+                {/* Header Section */}
+                <div className="bg-gradient-to-r from-blue-600 to-indigo-700 text-white p-6 text-center relative overflow-hidden">
+                  <div className="absolute top-0 right-0 p-4 opacity-20">
+                    <Clock size={100} className="transform rotate-12" />
+                  </div>
+                  <h1 className="text-3xl font-bold mb-2 relative z-10 flex items-center justify-center">
+                    ระบบลงเวลาอัจฉริยะ <Sparkles size={24} className="ml-2 text-yellow-300" />
+                  </h1>
+                  <div className="flex items-center justify-center space-x-2 text-blue-100 mb-4 relative z-10">
+                    <Calendar size={18} />
+                    <span>{formatDate(currentTime)}</span>
+                  </div>
+                  <div className="text-5xl font-mono font-light tracking-wider bg-black/20 py-4 rounded-xl backdrop-blur-md shadow-inner relative z-10 border border-white/10">
+                    {formatTime(currentTime)}
+                  </div>
+                </div>
+
+                {/* Error/Alert Message */}
+                {errorMsg && (
+                  <div className="bg-red-50 text-red-600 px-4 py-3 mx-6 mt-6 rounded-lg flex items-center shadow-sm border border-red-100 animate-pulse">
+                    <AlertCircle size={18} className="mr-2 flex-shrink-0" />
+                    <span className="text-sm font-medium">{errorMsg}</span>
+                  </div>
+                )}
+
+                {/* Input Section */}
+                <div className="p-6 space-y-6">
+                  {/* Employee ID Input */}
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-gray-700 flex items-center">
+                      <User size={16} className="mr-2 text-blue-600" />
+                      รหัสพนักงาน / ชื่อ-นามสกุล
+                    </label>
+                    <input
+                      type="text"
+                      value={employeeId}
+                      onChange={(e) => setEmployeeId(e.target.value)}
+                      placeholder="เช่น EMP-001 หรือ สมชาย ใจดี"
+                      className="w-full px-4 py-3 bg-gray-50 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                    />
+                  </div>
+
+                  {/* Work Mode Selection */}
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-gray-700 flex items-center mb-2">
+                      <MapPin size={16} className="mr-2 text-blue-600" />
+                      สถานที่ปฏิบัติงาน
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        onClick={() => setWorkMode('office')}
+                        className={`flex flex-col items-center justify-center py-4 px-4 rounded-xl border-2 transition-all ${
+                          workMode === 'office'
+                            ? 'border-blue-500 bg-blue-50 text-blue-700 shadow-sm'
+                            : 'border-gray-100 hover:border-blue-200 text-gray-500 hover:bg-gray-50'
+                        }`}
+                      >
+                        <MapPin size={24} className="mb-2" />
+                        <span className="text-sm font-semibold">เข้าออฟฟิศ</span>
+                      </button>
+                      
+                      <button
+                        onClick={() => setWorkMode('wfh')}
+                        className={`flex flex-col items-center justify-center py-4 px-4 rounded-xl border-2 transition-all ${
+                          workMode === 'wfh'
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-700 shadow-sm'
+                            : 'border-gray-100 hover:border-indigo-200 text-gray-500 hover:bg-gray-50'
+                        }`}
+                      >
+                        <Home size={24} className="mb-2" />
+                        <span className="text-sm font-semibold">Work from Home</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* AI Task/Note Integration */}
+                  <div className="space-y-2 bg-gradient-to-br from-indigo-50 to-purple-50 p-4 rounded-2xl border border-indigo-100">
+                    <label className="text-sm font-semibold text-indigo-900 flex items-center justify-between mb-1">
+                      <div className="flex items-center">
+                        <FileText size={16} className="mr-2 text-indigo-600" />
+                        {isCheckedIn ? 'บันทึกงานที่ทำเสร็จวันนี้' : 'เป้าหมาย/แผนงานวันนี้'}
+                      </div>
+                    </label>
+                    <textarea
+                      value={taskNote}
+                      onChange={(e) => setTaskNote(e.target.value)}
+                      placeholder={isCheckedIn ? "ทำพรีเซนต์ลูกค้าเสร็จ, ประชุมฝ่ายการตลาด..." : "ต้องทำรีพอร์ต, ตอบอีเมลลูกค้า, ประชุมบ่ายสอง..."}
+                      className="w-full px-4 py-3 bg-white rounded-xl border border-indigo-200 focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-none h-24 text-sm"
+                    />
+                    
+                    {/* AI Magic Buttons */}
+                    <div className="flex flex-col gap-2 mt-2">
+                      <button
+                        onClick={() => handleAIAssist('default')}
+                        disabled={isGenerating || !taskNote.trim()}
+                        className={`w-full py-3 px-4 rounded-xl flex items-center justify-center text-sm font-bold transition-all ${
+                          isGenerating || !taskNote.trim()
+                            ? 'bg-indigo-200 text-indigo-400 cursor-not-allowed'
+                            : 'bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white shadow-md hover:shadow-lg active:scale-95'
+                        }`}
+                      >
+                        {isGenerating ? (
+                          <><Loader2 size={18} className="mr-2 animate-spin" /> กำลังประมวลผลด้วย AI...</>
+                        ) : (
+                          <>
+                            <Sparkles size={18} className="mr-2" /> 
+                            {isCheckedIn ? '✨ ให้ AI ช่วยเขียนสรุปงาน (EOD)' : '✨ ให้ AI ช่วยจัดแผนงานประจำวัน'}
+                          </>
+                        )}
+                      </button>
+                      
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => handleAIAssist('breakdown')}
+                          disabled={isGenerating || !taskNote.trim()}
+                          className={`py-2 px-3 rounded-xl flex items-center justify-center text-xs font-semibold transition-all border ${
+                            isGenerating || !taskNote.trim()
+                              ? 'bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed'
+                              : 'bg-white text-indigo-600 border-indigo-200 hover:bg-indigo-50 hover:border-indigo-300 active:scale-95'
+                          }`}
+                        >
+                          <ListChecks size={14} className="mr-1.5" /> ✨ ย่อยงาน (Sub-tasks)
+                        </button>
+                        <button
+                          onClick={() => handleAIAssist('update')}
+                          disabled={isGenerating || !taskNote.trim()}
+                          className={`py-2 px-3 rounded-xl flex items-center justify-center text-xs font-semibold transition-all border ${
+                            isGenerating || !taskNote.trim()
+                              ? 'bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed'
+                              : 'bg-white text-purple-600 border-purple-200 hover:bg-purple-50 hover:border-purple-300 active:scale-95'
+                          }`}
+                        >
+                          <MessageSquare size={14} className="mr-1.5" /> ✨ ร่างข้อความแจ้งทีม
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* AI Output Area */}
+                    {aiResponse && (
+                      <div className="mt-4 p-4 bg-white rounded-xl border border-purple-100 shadow-sm relative">
+                        <button 
+                          onClick={copyToClipboard}
+                          className="absolute top-3 right-3 p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                          title="คัดลอกข้อความ"
+                        >
+                          <Copy size={16} />
+                        </button>
+                        <div className="text-xs font-semibold text-purple-600 mb-2 flex items-center">
+                          <Sparkles size={12} className="mr-1" /> ร่างข้อความจาก AI
+                        </div>
+                        <div className="text-sm text-gray-700 whitespace-pre-wrap leading-relaxed pr-6">
+                          {aiResponse}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="grid grid-cols-2 gap-4 pt-4">
+                    <button
+                      onClick={handleClockIn}
+                      disabled={isCheckedIn}
+                      className={`flex items-center justify-center py-4 rounded-2xl font-bold text-lg transition-all ${
+                        !isCheckedIn 
+                          ? 'bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg hover:shadow-emerald-500/30 active:scale-95' 
+                          : 'bg-gray-100 text-gray-400 cursor-not-allowed border border-gray-200'
+                      }`}
+                    >
+                      <CheckCircle className="mr-2" size={20} />
+                      เข้างาน
+                    </button>
+                    
+                    <button
+                      onClick={handleClockOut}
+                      disabled={!isCheckedIn}
+                      className={`flex items-center justify-center py-4 rounded-2xl font-bold text-lg transition-all ${
+                        isCheckedIn 
+                          ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-lg hover:shadow-rose-500/30 active:scale-95' 
+                          : 'bg-gray-100 text-gray-400 cursor-not-allowed border border-gray-200'
+                      }`}
+                    >
+                      <LogOut className="mr-2" size={20} />
+                      ออกงาน
+                    </button>
+                  </div>
+                </div>
+
+                {/* Recent Logs Section */}
+                {logs.length > 0 && (
+                  <div className="bg-gray-50 p-6 border-t border-gray-200">
+                    <div className="flex items-center justify-between text-gray-700 mb-4 font-semibold">
+                      <div className="flex items-center">
+                        <History size={18} className="mr-2 text-blue-600" />
+                        ประวัติการลงเวลาล่าสุด
+                      </div>
+                      <span className="text-xs font-normal bg-gray-200 px-2 py-1 rounded-full">{logs.length} รายการ</span>
+                    </div>
+                    
+                    <div className="space-y-3 max-h-60 overflow-y-auto pr-2 custom-scrollbar">
+                      {logs.map((log) => (
+                        <div key={log.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 hover:border-blue-100 transition-colors">
+                          <div className="flex items-start justify-between">
+                            <div className="flex items-center space-x-3">
+                              <div className={`p-2.5 rounded-full flex-shrink-0 ${log.type === 'IN' ? 'bg-emerald-100 text-emerald-600' : 'bg-rose-100 text-rose-600'}`}>
+                                {log.type === 'IN' ? <CheckCircle size={18} /> : <LogOut size={18} />}
+                              </div>
+                              <div>
+                                <p className="text-sm font-bold text-gray-800">
+                                  {log.type === 'IN' ? 'เข้างาน' : 'ออกงาน'}
+                                  <span className="text-xs font-medium text-gray-500 ml-2">({log.empId})</span>
+                                </p>
+                                <div className="flex items-center mt-1 space-x-3 text-xs text-gray-500">
+                                  <span className="flex items-center font-medium bg-gray-100 px-2 py-0.5 rounded-md">
+                                    {log.mode === 'office' ? (
+                                      <><MapPin size={10} className="mr-1 text-blue-500" /> ออฟฟิศ</>
+                                    ) : (
+                                      <><Home size={10} className="mr-1 text-indigo-500" /> WFH</>
+                                    )}
+                                  </span>
+                                  <span className="font-semibold text-gray-700">{formatTime(log.timestamp)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          {/* แสดงโน้ตที่บันทึกไว้ใน log (ถ้ามี) */}
+                          {log.note && (
+                            <div className="mt-3 text-xs text-gray-600 bg-gray-50 p-2.5 rounded-lg border border-gray-100 flex items-start">
+                              <FileText size={12} className="mr-1.5 mt-0.5 text-gray-400 flex-shrink-0" />
+                              <span className="line-clamp-2">{log.note}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
